@@ -6,6 +6,7 @@ export type SpeechResult = {
   mime?: string;
   status?: number;
   error?: string;
+  model?: string;
 };
 
 export type TtsTestResult = {
@@ -29,6 +30,7 @@ const ELEVENLABS_VOICE_MAP: Record<string, string> = {
 };
 
 const DEFAULT_ELEVENLABS_VOICE_ID = "JBFqnCBsd6RMkjVDRZzb";
+const ARMENIAN_RE = /[\u0530-\u058F\uFB13-\uFB17]/;
 
 function normalizeAzureRegion(raw: string): string {
   const trimmed = raw.trim().toLowerCase();
@@ -46,8 +48,8 @@ function normalizeAzureRegion(raw: string): string {
 function resolveAzureConfig():
   | { ok: true; key: string; region: string }
   | { ok: false; error: string; details: Record<string, string | number | boolean | null> } {
-  const key = process.env.AZURE_SPEECH_KEY?.trim();
-  const rawRegion = process.env.AZURE_SPEECH_REGION?.trim();
+  const key = process.env["AZURE_SPEECH_KEY"]?.trim();
+  const rawRegion = process.env["AZURE_SPEECH_REGION"]?.trim();
   const baseDetails = {
     keyPresent: !!key,
     keyLength: key?.length ?? 0,
@@ -98,7 +100,7 @@ export async function speakAzureSpeech(text: string, voice = "hy-AM-AnahitNeural
   if (!config.ok) return { ok: false, error: config.error };
 
   const endpoint = `https://${config.region}.tts.speech.microsoft.com/cognitiveservices/v1`;
-  const ssml = `<speak version='1.0' xml:lang='hy-AM'><voice name='${voice}'>${escapeSsml(text)}</voice></speak>`;
+  const ssml = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='hy-AM'><voice xml:lang='hy-AM' name='${voice}'>${escapeSsml(text)}</voice></speak>`;
 
   try {
     const response = await fetchWithRetry(
@@ -113,7 +115,7 @@ export async function speakAzureSpeech(text: string, voice = "hy-AM-AnahitNeural
         },
         body: ssml,
       },
-      { retries: 1, timeoutMs: 12000 },
+      { retries: 1, retryDelayMs: 250, timeoutMs: 8000 },
     );
 
     if (!response.ok) {
@@ -131,49 +133,80 @@ export async function speakAzureSpeech(text: string, voice = "hy-AM-AnahitNeural
   }
 }
 
-export async function speakElevenLabs(text: string, voice?: string): Promise<SpeechResult> {
-  const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
+export async function speakElevenLabs(
+  text: string,
+  voice?: string,
+  languageCode?: string,
+): Promise<SpeechResult> {
+  const apiKey = process.env["ELEVENLABS_API_KEY"]?.trim();
   if (!apiKey) return { ok: false, error: "ElevenLabs is not configured." };
 
   const voiceId = resolveElevenLabsVoice(voice);
-  try {
-    const response = await fetchWithRetry(
-      `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=mp3_44100_128`,
-      {
-        method: "POST",
-        headers: {
-          "xi-api-key": apiKey,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          text,
-          model_id: "eleven_multilingual_v2",
-          voice_settings: {
-            stability: 0.45,
-            similarity_boost: 0.8,
-            style: 0.3,
-            use_speaker_boost: true,
-            speed: 1.0,
-          },
-        }),
-      },
-      { retries: 1, timeoutMs: 12000 },
-    );
+  const isArmenian = languageCode?.toLowerCase() === "hy" || ARMENIAN_RE.test(text);
+  const models = isArmenian
+    ? (["eleven_v4", "eleven_v3", "eleven_multilingual_v2"] as const)
+    : (["eleven_multilingual_v2"] as const);
 
-    if (!response.ok) {
-      const body = await response.text().catch(() => "");
-      return {
-        ok: false,
-        status: response.status,
-        error: body || `ElevenLabs TTS failed with HTTP ${response.status}.`,
+  let lastFailure: SpeechResult = { ok: false, error: "ElevenLabs TTS failed." };
+
+  for (const modelId of models) {
+    const payload: Record<string, unknown> = {
+      text,
+      model_id: modelId,
+    };
+
+    if (isArmenian && modelId !== "eleven_multilingual_v2") {
+      payload["language_code"] = "hy";
+      payload["voice_settings"] = {
+        stability: 0.5,
+        similarity_boost: 0.8,
+      };
+    } else {
+      payload["voice_settings"] = {
+        stability: 0.45,
+        similarity_boost: 0.8,
+        style: 0.3,
+        use_speaker_boost: true,
+        speed: 1.0,
       };
     }
 
-    const buffer = await response.arrayBuffer();
-    return { ok: true, audio: toBase64(buffer), mime: "audio/mpeg" };
-  } catch {
-    return { ok: false, error: "Could not reach ElevenLabs TTS." };
+    try {
+      const response = await fetchWithRetry(
+        `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=mp3_44100_128`,
+        {
+          method: "POST",
+          headers: {
+            "xi-api-key": apiKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        },
+        { retries: 1, timeoutMs: 12000 },
+      );
+
+      if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        lastFailure = {
+          ok: false,
+          status: response.status,
+          error: body || `ElevenLabs TTS failed with HTTP ${response.status}.`,
+        };
+        if (response.status === 400 || response.status === 404 || response.status === 422) {
+          continue;
+        }
+        return lastFailure;
+      }
+
+      const buffer = await response.arrayBuffer();
+      return { ok: true, audio: toBase64(buffer), mime: "audio/mpeg", model: modelId };
+    } catch {
+      lastFailure = { ok: false, error: "Could not reach ElevenLabs TTS." };
+      return lastFailure;
+    }
   }
+
+  return lastFailure;
 }
 
 export async function testAzureSpeech(): Promise<TtsTestResult> {
@@ -205,7 +238,7 @@ export async function testAzureSpeech(): Promise<TtsTestResult> {
 }
 
 export async function testElevenLabs(): Promise<TtsTestResult> {
-  const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
+  const apiKey = process.env["ELEVENLABS_API_KEY"]?.trim();
   if (!apiKey) {
     return {
       provider: "elevenlabs",

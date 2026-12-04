@@ -55,6 +55,7 @@ export function useVoiceRecognition(language: string) {
 }
 
 let currentAudio: HTMLAudioElement | null = null;
+let playbackSeq = 0;
 
 function fallbackBrowserSpeak(text: string, language: string) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -72,6 +73,7 @@ export async function speak(text: string, language: string) {
   if (typeof window === "undefined") return;
   const trimmed = text?.trim();
   if (!trimmed) return;
+  const seq = ++playbackSeq;
 
   // Stop any in-flight playback
   try {
@@ -95,12 +97,16 @@ export async function speak(text: string, language: string) {
       const result = await azureTtsSpeak({
         data: { text: trimmed, voice: "hy-AM-AnahitNeural" },
       });
+      if (seq !== playbackSeq) return;
       if (!result.ok || !result.audio || !result.mime) {
         // Azure unavailable: try ElevenLabs (multilingual) before OS voice,
         // since most devices have no Armenian system voice.
         try {
           const { ttsSpeak } = await import("@/lib/tts.functions");
-          const el = await ttsSpeak({ data: { text: trimmed, voice: "George" } });
+          const el = await ttsSpeak({
+            data: { text: trimmed, voice: "George", languageCode: "hy" },
+          });
+          if (seq !== playbackSeq) return;
           if (el.ok && el.audio && el.mime) {
             const a = new Audio(`data:${el.mime};base64,${el.audio}`);
             currentAudio = a;
@@ -108,6 +114,7 @@ export async function speak(text: string, language: string) {
             return;
           }
         } catch { /* noop */ }
+        if (seq !== playbackSeq) return;
         fallbackBrowserSpeak(trimmed, "Armenian");
         return;
       }
@@ -116,16 +123,16 @@ export async function speak(text: string, language: string) {
       currentAudio = audio;
       await audio.play();
     } catch {
+      if (seq !== playbackSeq) return;
       fallbackBrowserSpeak(trimmed, "Armenian");
     }
     return;
   }
 
-
-
   try {
     const { ttsSpeak } = await import("@/lib/tts.functions");
     const result = await ttsSpeak({ data: { text: trimmed, voice: "George" } });
+    if (seq !== playbackSeq) return;
     if (!result.ok || !result.audio || !result.mime) {
       fallbackBrowserSpeak(trimmed, language);
       return;
@@ -135,6 +142,7 @@ export async function speak(text: string, language: string) {
     currentAudio = audio;
     await audio.play();
   } catch {
+    if (seq !== playbackSeq) return;
     fallbackBrowserSpeak(trimmed, language);
   }
 }
