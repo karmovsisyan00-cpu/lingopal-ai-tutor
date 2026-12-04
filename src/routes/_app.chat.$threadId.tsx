@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getThread } from "@/lib/data.functions";
 import { chatWithTutor } from "@/lib/ai.functions";
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Mic, MicOff, Send, Volume2, BookOpen } from "lucide-react";
+import { ArrowLeft, Loader2, Mic, MicOff, Send, Volume2, BookOpen } from "lucide-react";
 import { flagFor } from "@/lib/languages";
 import { useVoiceRecognition, speak } from "@/lib/useVoice";
 
@@ -39,8 +39,19 @@ function ChatPage() {
 
   const language = data?.thread.language ?? "English";
   const [input, setInput] = useState("");
+  const [speakingKey, setSpeakingKey] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  async function handleSpeak(key: string, text: string) {
+    if (!text.trim()) return;
+    setSpeakingKey(key);
+    try {
+      await speak(text, language);
+    } finally {
+      setSpeakingKey((prev) => (prev === key ? null : prev));
+    }
+  }
 
   const { listening, transcript, supported, start, stop } = useVoiceRecognition(language);
 
@@ -108,7 +119,12 @@ function ChatPage() {
           <EmptyState language={language} onPick={(s) => setInput(s)} />
         )}
         {data?.messages.map((m) => (
-          <MessageBubble key={m.id} m={m as Msg} language={language} />
+          <MessageBubble
+            key={m.id}
+            m={m as Msg}
+            isSpeaking={speakingKey === m.id}
+            onPlay={() => void handleSpeak(m.id, m.content)}
+          />
         ))}
         {sendMut.isPending && <TypingIndicator />}
         {sendMut.isError && (
@@ -147,13 +163,17 @@ function ChatPage() {
             className="flex-1 resize-none max-h-32 px-4 py-3 rounded-2xl bg-input border border-border focus:border-primary outline-none text-sm"
           />
           <button
-            onClick={() => input.trim() && speak(input.trim(), language)}
-            disabled={!input.trim()}
+            onClick={() => void handleSpeak("composer", input.trim())}
+            disabled={!input.trim() || speakingKey === "composer"}
             className="shrink-0 w-12 h-12 rounded-2xl bg-surface-elevated border border-border text-primary-glow grid place-items-center disabled:opacity-40"
             aria-label={`Say this in ${language}`}
             title={`Say this in ${language}`}
           >
-            <Volume2 className="w-5 h-5" />
+            {speakingKey === "composer" ? (
+              <Loader2 className="w-5 h-5 animate-spin" />
+            ) : (
+              <Volume2 className="w-5 h-5" />
+            )}
           </button>
           <button
             onClick={submit}
@@ -169,7 +189,15 @@ function ChatPage() {
   );
 }
 
-function MessageBubble({ m, language }: { m: Msg; language: string }) {
+function MessageBubble({
+  m,
+  isSpeaking,
+  onPlay,
+}: {
+  m: Msg;
+  isSpeaking: boolean;
+  onPlay: () => void;
+}) {
   const isUser = m.role === "user";
   return (
     <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
@@ -187,10 +215,16 @@ function MessageBubble({ m, language }: { m: Msg; language: string }) {
         {!isUser && (
           <div className="mt-2 flex items-center gap-2">
             <button
-              onClick={() => speak(m.content, language)}
-              className="text-xs text-muted-foreground hover:text-primary-glow flex items-center gap-1"
+              onClick={onPlay}
+              disabled={isSpeaking}
+              className="text-xs text-muted-foreground hover:text-primary-glow flex items-center gap-1 disabled:opacity-60"
             >
-              <Volume2 className="w-3 h-3" /> Play
+              {isSpeaking ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Volume2 className="w-3 h-3" />
+              )}
+              {isSpeaking ? "Loading…" : "Play"}
             </button>
           </div>
         )}

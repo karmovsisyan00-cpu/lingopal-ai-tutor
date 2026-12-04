@@ -115,7 +115,7 @@ export async function speakAzureSpeech(text: string, voice = "hy-AM-AnahitNeural
         },
         body: ssml,
       },
-      { retries: 1, retryDelayMs: 250, timeoutMs: 8000 },
+      { retries: 0, timeoutMs: 6000 },
     );
 
     if (!response.ok) {

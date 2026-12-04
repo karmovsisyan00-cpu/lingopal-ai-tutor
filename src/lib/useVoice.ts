@@ -56,6 +56,16 @@ export function useVoiceRecognition(language: string) {
 
 let currentAudio: HTMLAudioElement | null = null;
 let playbackSeq = 0;
+const audioCache = new Map<string, string>();
+const MAX_CACHE_ENTRIES = 30;
+
+function rememberAudio(key: string, dataUrl: string) {
+  if (audioCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = audioCache.keys().next().value;
+    if (oldestKey) audioCache.delete(oldestKey);
+  }
+  audioCache.set(key, dataUrl);
+}
 
 function fallbackBrowserSpeak(text: string, language: string) {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -74,6 +84,9 @@ export async function speak(text: string, language: string) {
   const trimmed = text?.trim();
   if (!trimmed) return;
   const seq = ++playbackSeq;
+  const isArmenian =
+    language.toLowerCase() === "armenian" || ARMENIAN_RE.test(trimmed);
+  const cacheKey = `${isArmenian ? "hy" : language.toLowerCase()}:${trimmed}`;
 
   // Stop any in-flight playback
   try {
@@ -87,10 +100,20 @@ export async function speak(text: string, language: string) {
     /* noop */
   }
 
+  const cachedUrl = audioCache.get(cacheKey);
+  if (cachedUrl) {
+    try {
+      const audio = new Audio(cachedUrl);
+      currentAudio = audio;
+      await audio.play();
+      return;
+    } catch {
+      audioCache.delete(cacheKey);
+    }
+  }
+
   // Armenian: use Microsoft Azure Speech neural voices (hy-AM) for natural,
   // accurate pronunciation. Fall back to OS voice if Azure fails.
-  const isArmenian =
-    language.toLowerCase() === "armenian" || ARMENIAN_RE.test(trimmed);
   if (isArmenian) {
     try {
       const { azureTtsSpeak } = await import("@/lib/azureTts.functions");
@@ -108,7 +131,9 @@ export async function speak(text: string, language: string) {
           });
           if (seq !== playbackSeq) return;
           if (el.ok && el.audio && el.mime) {
-            const a = new Audio(`data:${el.mime};base64,${el.audio}`);
+            const elUrl = `data:${el.mime};base64,${el.audio}`;
+            rememberAudio(cacheKey, elUrl);
+            const a = new Audio(elUrl);
             currentAudio = a;
             await a.play();
             return;
@@ -119,6 +144,7 @@ export async function speak(text: string, language: string) {
         return;
       }
       const url = `data:${result.mime};base64,${result.audio}`;
+      rememberAudio(cacheKey, url);
       const audio = new Audio(url);
       currentAudio = audio;
       await audio.play();
@@ -138,6 +164,7 @@ export async function speak(text: string, language: string) {
       return;
     }
     const url = `data:${result.mime};base64,${result.audio}`;
+    rememberAudio(cacheKey, url);
     const audio = new Audio(url);
     currentAudio = audio;
     await audio.play();
