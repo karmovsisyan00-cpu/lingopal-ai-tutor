@@ -99,7 +99,7 @@ function ChatPage() {
   }
 
   return (
-    <div className="min-h-dvh flex flex-col max-w-md mx-auto">
+    <div className="h-dvh overflow-hidden flex flex-col max-w-md mx-auto">
       <header className="sticky top-0 z-30 glass border-b border-border px-3 py-3 flex items-center gap-2">
         <Link to="/" className="w-9 h-9 grid place-items-center rounded-full hover:bg-muted">
           <ArrowLeft className="w-5 h-5" />
